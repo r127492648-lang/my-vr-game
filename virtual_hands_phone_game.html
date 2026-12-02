@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Руки в виртуальном мире</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#050816;color:#fff;font-family:system-ui,sans-serif}
+#video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);background:#0b1020}
+#stage{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#top{position:fixed;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;gap:8px;pointer-events:none}
+.pill{background:#071225d9;border:1px solid #ffffff44;border-radius:13px;padding:8px 12px;font-size:13px;text-shadow:0 1px 2px #000}
+#score{font-size:18px;font-weight:800}
+#hint{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);background:#071225dd;border:1px solid #ffffff33;border-radius:12px;padding:9px 12px;font-size:12px;white-space:nowrap;max-width:94%;text-align:center}
+#panel{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:18px;background:#050816c9;backdrop-filter:blur(9px)}
+.card{width:min(540px,100%);max-height:94%;overflow:auto;background:#101a35f5;border:1px solid #657bb0;border-radius:22px;padding:23px;text-align:center;box-shadow:0 20px 70px #0009}
+h1{font-size:clamp(26px,7vw,38px);margin:0 0 10px}p{line-height:1.48;color:#dce6ff}
+button{font:inherit;font-weight:800;border:0;border-radius:13px;padding:14px 20px;background:#79e6ff;color:#071225}
+.small{font-size:12px;color:#b6c4e8}#error{color:#ffb8b8;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+<canvas id="stage"></canvas>
+<div id="top"><div class="pill" id="status">Камера выключена</div><div class="pill" id="score">⭐ 0</div></div>
+<div id="hint">👌 Сожми большой и указательный пальцы, чтобы схватить шар</div>
+<div id="panel"><div class="card">
+<h1>🖐️ Руки в виртуальном мире</h1>
+<p>Играй прямо на телефоне. Камера отслеживает <b>обе руки</b>, а на изображении появляются виртуальные ладони и пальцы.</p>
+<p><b>Как играть:</b><br>👌 Сожми большой и указательный пальцы рядом с шаром — схвати его.<br>✋ Разожми пальцы — отпусти или брось шар.<br>🤲 Используй обе руки одновременно.</p>
+<button id="start">Включить камеру</button>
+<p class="small">Нужен интернет и открытие страницы через HTTPS. Разреши браузеру доступ к камере.</p>
+<p id="error"></p>
+</div></div>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script>
+const video=document.getElementById('video'),canvas=document.getElementById('stage'),ctx=canvas.getContext('2d');
+const panel=document.getElementById('panel'),statusEl=document.getElementById('status'),scoreEl=document.getElementById('score'),errorEl=document.getElementById('error');
+let W=innerWidth,H=innerHeight,score=0,handsNow=[],objects=[],running=false,lastTime=performance.now();
+const connections=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+function resize(){W=innerWidth;H=innerHeight;canvas.width=Math.round(W*devicePixelRatio);canvas.height=Math.round(H*devicePixelRatio);canvas.style.width=W+'px';canvas.style.height=H+'px';ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);}
+addEventListener('resize',resize);resize();
+function newObject(x=W*(.25+Math.random()*.5),y=H*(.25+Math.random()*.5)){
+ const colors=['#71efff','#ff8edc','#ffe27b','#9bffad','#b9a0ff'];
+ objects.push({x,y,r:Math.max(19,Math.min(W,H)*.035),vx:0,vy:0,color:colors[Math.floor(Math.random()*colors.length)],heldBy:null});
+}
+for(let i=0;i<5;i++)newObject();
+function xy(p){return {x:(1-p.x)*W,y:p.y*H};}
+function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+function drawHand(hand){
+ const pts=hand.points;
+ ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#9cf5ff';ctx.lineWidth=Math.max(3,W*.006);
+ for(const [a,b] of connections){ctx.beginPath();ctx.moveTo(pts[a].x,pts[a].y);ctx.lineTo(pts[b].x,pts[b].y);ctx.stroke();}
+ pts.forEach((p,i)=>{ctx.beginPath();ctx.arc(p.x,p.y,i===0?8:5,0,Math.PI*2);ctx.fillStyle='#eaffff';ctx.fill();ctx.strokeStyle='#278eae';ctx.lineWidth=2;ctx.stroke();});
+ const mid=hand.pinchPoint;
+ ctx.beginPath();ctx.arc(mid.x,mid.y,hand.pinch?17:9,0,Math.PI*2);ctx.fillStyle=hand.pinch?'#8dffb8aa':'#7beaff66';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
+}
+function onResults(results){
+ const lm=results.multiHandLandmarks||[];
+ handsNow=lm.map((landmarks,i)=>{
+   const points=landmarks.map(xy),thumb=points[4],index=points[8],pinch=distance(thumb,index)<Math.max(28,Math.min(W,H)*.055);
+   return {points,pinch,pinchPoint:{x:(thumb.x+index.x)/2,y:(thumb.y+index.y)/2},id:i};
+ });
+ statusEl.textContent=handsNow.length?`Рук видно: ${handsNow.length}`:'Покажи руки камере';
+ // Pinch starts a grab; moving pinched fingers moves the held object; opening fingers throws it.
+ for(const h of handsNow){
+   const key='hand'+h.id;
+   if(h.pinch&&!h.grabbed){
+     let nearest=null,best=Infinity;
+     for(const o of objects){if(o.heldBy)continue;const d=distance(h.pinchPoint,o);if(d<o.r*3&&d<best){best=d;nearest=o;}}
+     if(nearest){nearest.heldBy=key;h.grabbed=nearest;h.prev={...h.pinchPoint};score++;scoreEl.textContent='⭐ '+score;newObject();}
+   }else if(h.pinch&&h.grabbed){
+     const o=h.grabbed,dt=1/30;o.vx=(h.pinchPoint.x-h.prev.x)/dt;o.vy=(h.pinchPoint.y-h.prev.y)/dt;
+     o.x=h.pinchPoint.x;o.y=h.pinchPoint.y;h.prev={...h.pinchPoint};
+   }else if(!h.pinch&&h.grabbed){
+     h.grabbed.heldBy=null;
+     h.grabbed.vx=Math.max(-900,Math.min(900,h.grabbed.vx*.65));
+     h.grabbed.vy=Math.max(-900,Math.min(900,h.grabbed.vy*.65));
+     h.grabbed=null;
+   }
+ }
+ // Release objects if the corresponding hand is no longer detected.
+ for(const o of objects){if(o.heldBy&&!handsNow.some(h=>'hand'+h.id===o.heldBy&&h.pinch)){o.heldBy=null;}}
+}
+function render(now){
+ requestAnimationFrame(render);
+ const dt=Math.min(.04,(now-lastTime)/1000);lastTime=now;
+ ctx.clearRect(0,0,W,H);
+ // Soft AR-style frame and objects.
+ for(const o of objects){
+   if(!o.heldBy){o.x+=o.vx*dt;o.y+=o.vy*dt;o.vx*=Math.pow(.12,dt);o.vy*=Math.pow(.12,dt);
+     if(o.x<o.r||o.x>W-o.r)o.vx*=-.7;if(o.y<o.r||o.y>H-o.r)o.vy*=-.7;
+     o.x=Math.max(o.r,Math.min(W-o.r,o.x));o.y=Math.max(o.r,Math.min(H-o.r,o.y));
+   }
+   const g=ctx.createRadialGradient(o.x,o.y,1,o.x,o.y,o.r*2.5);g.addColorStop(0,'#ffffff');g.addColorStop(.25,o.color);g.addColorStop(1,o.color+'00');
+   ctx.fillStyle=g;ctx.beginPath();ctx.arc(o.x,o.y,o.r*2.5,0,Math.PI*2);ctx.fill();
+   ctx.fillStyle=o.color;ctx.beginPath();ctx.arc(o.x,o.y,o.r*.62,0,Math.PI*2);ctx.fill();
+   ctx.strokeStyle='#ffffff';ctx.lineWidth=2;ctx.beginPath();ctx.arc(o.x,o.y,o.r,0,Math.PI*2);ctx.stroke();
+ }
+ handsNow.forEach(drawHand);
+ // Count a catch when an object is grabbed.
+ const held=objects.filter(o=>o.heldBy).length;
+ if(held>0){scoreEl.textContent=`⭐ ${score} · ✊ ${held}`;}
+}
+requestAnimationFrame(render);
+document.getElementById('start').onclick=async()=>{
+ errorEl.textContent='';
+ try{
+   if(!navigator.mediaDevices?.getUserMedia)throw new Error('Камера недоступна. Открой игру по HTTPS в Chrome.');
+   const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}});
+   video.srcObject=stream;await video.play();
+   if(!window.Hands||!window.Camera)throw new Error('Не загрузилась библиотека распознавания рук. Проверь интернет и перезагрузи страницу.');
+   const tracker=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+   tracker.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:.65,minTrackingConfidence:.6});
+   tracker.onResults(onResults);
+   const cam=new Camera(video,{onFrame:async()=>{await tracker.send({image:video});},width:640,height:480});
+   await cam.start();running=true;panel.style.display='none';
+ }catch(e){errorEl.textContent=e.message||String(e);}
+};
+</script>
+</body>
+</html>
